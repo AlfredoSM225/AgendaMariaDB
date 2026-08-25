@@ -1,6 +1,7 @@
 package com.agenda.dao;
 
 import com.agenda.db.DatabaseConnection;
+import com.agenda.model.Direccion;
 import com.agenda.model.Persona;
 import com.agenda.model.Telefono;
 
@@ -10,17 +11,14 @@ import java.util.List;
 
 public class PersonaDAO {
 
-    //Guardar Persona con sus Teléfonos
     public boolean guardar(Persona persona) {
-        String sqlPersona = "INSERT INTO Personas (nombre, direccion) VALUES (?, ?)";
-        String sqlTelefono = "INSERT INTO Telefonos (personaId, telefono) VALUES (?, ?)";
+        String sqlPersona = "INSERT INTO Personas (nombre) VALUES (?)";
 
         try (Connection conn = DatabaseConnection.getConnection()) {
-            conn.setAutoCommit(false); // Inicio de transacción
+            conn.setAutoCommit(false);
 
             try (PreparedStatement pstmt = conn.prepareStatement(sqlPersona, Statement.RETURN_GENERATED_KEYS)) {
                 pstmt.setString(1, persona.getNombre());
-                pstmt.setString(2, persona.getDireccion());
                 pstmt.executeUpdate();
 
                 ResultSet rs = pstmt.getGeneratedKeys();
@@ -28,14 +26,8 @@ public class PersonaDAO {
                     int personaId = rs.getInt(1);
                     persona.setId(personaId);
 
-                    try (PreparedStatement pstmtTel = conn.prepareStatement(sqlTelefono)) {
-                        for (Telefono t : persona.getTelefonos()) {
-                            pstmtTel.setInt(1, personaId);
-                            pstmtTel.setString(2, t.getTelefono());
-                            pstmtTel.addBatch();
-                        }
-                        pstmtTel.executeBatch();
-                    }
+                    vincularDirecciones(conn, personaId, persona.getDirecciones());
+                    guardarTelefonos(conn, personaId, persona.getTelefonos());
                 }
                 conn.commit();
                 return true;
@@ -49,7 +41,50 @@ public class PersonaDAO {
         }
     }
 
-    //Listar todas las Personas con sus Teléfonos
+    private void vincularDirecciones(Connection conn, int personaId, List<Direccion> direcciones) throws SQLException {
+        String sqlBuscarDir = "SELECT id FROM Direcciones WHERE LOWER(calle) = LOWER(?)";
+        String sqlInsDir = "INSERT INTO Direcciones (calle) VALUES (?)";
+        String sqlRelacion = "INSERT INTO Persona_Direccion (personaId, direccionId) VALUES (?, ?)";
+
+        for (Direccion dir : direcciones) {
+            int dirId = -1;
+            try (PreparedStatement pBuscar = conn.prepareStatement(sqlBuscarDir)) {
+                pBuscar.setString(1, dir.getCalle().trim());
+                ResultSet rs = pBuscar.executeQuery();
+                if (rs.next()) {
+                    dirId = rs.getInt("id");
+                }
+            }
+
+            if (dirId == -1) {
+                try (PreparedStatement pIns = conn.prepareStatement(sqlInsDir, Statement.RETURN_GENERATED_KEYS)) {
+                    pIns.setString(1, dir.getCalle().trim());
+                    pIns.executeUpdate();
+                    ResultSet rsKey = pIns.getGeneratedKeys();
+                    if (rsKey.next()) dirId = rsKey.getInt(1);
+                }
+            }
+
+            try (PreparedStatement pRel = conn.prepareStatement(sqlRelacion)) {
+                pRel.setInt(1, personaId);
+                pRel.setInt(2, dirId);
+                pRel.executeUpdate();
+            }
+        }
+    }
+
+    private void guardarTelefonos(Connection conn, int personaId, List<Telefono> telefonos) throws SQLException {
+        String sqlTelefono = "INSERT INTO Telefonos (personaId, telefono) VALUES (?, ?)";
+        try (PreparedStatement pstmtTel = conn.prepareStatement(sqlTelefono)) {
+            for (Telefono t : telefonos) {
+                pstmtTel.setInt(1, personaId);
+                pstmtTel.setString(2, t.getTelefono());
+                pstmtTel.addBatch();
+            }
+            pstmtTel.executeBatch();
+        }
+    }
+
     public List<Persona> listarTodas() {
         List<Persona> personas = new ArrayList<>();
         String sql = "SELECT * FROM Personas";
@@ -59,7 +94,8 @@ public class PersonaDAO {
              ResultSet rs = stmt.executeQuery(sql)) {
 
             while (rs.next()) {
-                Persona p = new Persona(rs.getInt("id"), rs.getString("nombre"), rs.getString("direccion"));
+                Persona p = new Persona(rs.getInt("id"), rs.getString("nombre"));
+                p.setDirecciones(obtenerDireccionesPorPersona(p.getId()));
                 p.setTelefonos(obtenerTelefonosPorPersona(p.getId()));
                 personas.add(p);
             }
@@ -69,10 +105,57 @@ public class PersonaDAO {
         return personas;
     }
 
+    public List<Persona> buscar(String criterio) {
+        List<Persona> personas = new ArrayList<>();
+        String sql = "SELECT DISTINCT p.* FROM Personas p " +
+                "LEFT JOIN Persona_Direccion pd ON p.id = pd.personaId " +
+                "LEFT JOIN Direcciones d ON pd.direccionId = d.id " +
+                "LEFT JOIN Telefonos t ON p.id = t.personaId " +
+                "WHERE p.nombre LIKE ? OR d.calle LIKE ? OR t.telefono LIKE ?";
+
+        try (Connection conn = DatabaseConnection.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql)) {
+
+            String patron = "%" + criterio + "%";
+            pstmt.setString(1, patron);
+            pstmt.setString(2, patron);
+            pstmt.setString(3, patron);
+
+            ResultSet rs = pstmt.executeQuery();
+            while (rs.next()) {
+                Persona p = new Persona(rs.getInt("id"), rs.getString("nombre"));
+                p.setDirecciones(obtenerDireccionesPorPersona(p.getId()));
+                p.setTelefonos(obtenerTelefonosPorPersona(p.getId()));
+                personas.add(p);
+            }
+        } catch (SQLException e) {
+            e.printStackTrace();
+        }
+        return personas;
+    }
+
+    private List<Direccion> obtenerDireccionesPorPersona(int personaId) {
+        List<Direccion> direcciones = new ArrayList<>();
+        String sql = "SELECT d.* FROM Direcciones d " +
+                "JOIN Persona_Direccion pd ON d.id = pd.direccionId " +
+                "WHERE pd.personaId = ?";
+
+        try (Connection conn = DatabaseConnection.getConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql)) {
+            pstmt.setInt(1, personaId);
+            ResultSet rs = pstmt.executeQuery();
+            while (rs.next()) {
+                direcciones.add(new Direccion(rs.getInt("id"), rs.getString("calle")));
+            }
+        } catch (SQLException e) {
+            e.printStackTrace();
+        }
+        return direcciones;
+    }
+
     private List<Telefono> obtenerTelefonosPorPersona(int personaId) {
         List<Telefono> telefonos = new ArrayList<>();
         String sql = "SELECT * FROM Telefonos WHERE personaId = ?";
-
         try (Connection conn = DatabaseConnection.getConnection();
              PreparedStatement pstmt = conn.prepareStatement(sql)) {
             pstmt.setInt(1, personaId);
@@ -86,35 +169,30 @@ public class PersonaDAO {
         return telefonos;
     }
 
-    //Actualizar datos de Persona y sus Teléfonos
     public boolean actualizar(Persona persona) {
-        String sqlPersona = "UPDATE Personas SET nombre = ?, direccion = ? WHERE id = ?";
-        String sqlDeleteTel = "DELETE FROM Telefonos WHERE personaId = ?";
-        String sqlInsertTel = "INSERT INTO Telefonos (personaId, telefono) VALUES (?, ?)";
+        String sqlPersona = "UPDATE Personas SET nombre = ? WHERE id = ?";
+        String sqlDelRel = "DELETE FROM Persona_Direccion WHERE personaId = ?";
+        String sqlDelTel = "DELETE FROM Telefonos WHERE personaId = ?";
 
         try (Connection conn = DatabaseConnection.getConnection()) {
             conn.setAutoCommit(false);
 
             try (PreparedStatement pstmtP = conn.prepareStatement(sqlPersona)) {
                 pstmtP.setString(1, persona.getNombre());
-                pstmtP.setString(2, persona.getDireccion());
-                pstmtP.setInt(3, persona.getId());
+                pstmtP.setInt(2, persona.getId());
                 pstmtP.executeUpdate();
 
-                // Reemplazamos teléfonos existentes por los nuevos
-                try (PreparedStatement pstmtDel = conn.prepareStatement(sqlDeleteTel)) {
-                    pstmtDel.setInt(1, persona.getId());
-                    pstmtDel.executeUpdate();
+                try (PreparedStatement pDelR = conn.prepareStatement(sqlDelRel)) {
+                    pDelR.setInt(1, persona.getId());
+                    pDelR.executeUpdate();
+                }
+                try (PreparedStatement pDelT = conn.prepareStatement(sqlDelTel)) {
+                    pDelT.setInt(1, persona.getId());
+                    pDelT.executeUpdate();
                 }
 
-                try (PreparedStatement pstmtIns = conn.prepareStatement(sqlInsertTel)) {
-                    for (Telefono t : persona.getTelefonos()) {
-                        pstmtIns.setInt(1, persona.getId());
-                        pstmtIns.setString(2, t.getTelefono());
-                        pstmtIns.addBatch();
-                    }
-                    pstmtIns.executeBatch();
-                }
+                vincularDirecciones(conn, persona.getId(), persona.getDirecciones());
+                guardarTelefonos(conn, persona.getId(), persona.getTelefonos());
 
                 conn.commit();
                 return true;
@@ -128,7 +206,6 @@ public class PersonaDAO {
         }
     }
 
-    //Eliminar Persona por ID (los teléfonos se eliminan solos por ON DELETE CASCADE)
     public boolean eliminar(int id) {
         String sql = "DELETE FROM Personas WHERE id = ?";
         try (Connection conn = DatabaseConnection.getConnection();
@@ -139,32 +216,5 @@ public class PersonaDAO {
             e.printStackTrace();
             return false;
         }
-    }
-
-    //Filtrar personas por nombre, dirección o teléfono
-    public List<Persona> buscar(String criterio) {
-        List<Persona> personas = new ArrayList<>();
-        String sql = "SELECT DISTINCT p.* FROM Personas p " +
-                "LEFT JOIN Telefonos t ON p.id = t.personaId " +
-                "WHERE p.nombre LIKE ? OR p.direccion LIKE ? OR t.telefono LIKE ?";
-
-        try (Connection conn = DatabaseConnection.getConnection();
-             PreparedStatement pstmt = conn.prepareStatement(sql)) {
-
-            String patron = "%" + criterio + "%";
-            pstmt.setString(1, patron);
-            pstmt.setString(2, patron);
-            pstmt.setString(3, patron);
-
-            ResultSet rs = pstmt.executeQuery();
-            while (rs.next()) {
-                Persona p = new Persona(rs.getInt("id"), rs.getString("nombre"), rs.getString("direccion"));
-                p.setTelefonos(obtenerTelefonosPorPersona(p.getId()));
-                personas.add(p);
-            }
-        } catch (SQLException e) {
-            e.printStackTrace();
-        }
-        return personas;
     }
 }
