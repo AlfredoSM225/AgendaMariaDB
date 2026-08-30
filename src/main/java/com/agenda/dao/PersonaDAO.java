@@ -9,7 +9,7 @@ import java.sql.*;
 import java.util.ArrayList;
 import java.util.List;
 
-public class PersonaDAO {
+public class PersonaDAO implements IPersonaDAO {
 
     public boolean guardar(Persona persona) {
         String sqlPersona = "INSERT INTO Personas (nombre) VALUES (?)";

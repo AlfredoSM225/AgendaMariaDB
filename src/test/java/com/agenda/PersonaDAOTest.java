@@ -1,6 +1,7 @@
 package com.agenda;
 
 import com.agenda.dao.PersonaDAO;
+import com.agenda.model.Direccion;
 import com.agenda.model.Persona;
 import com.agenda.model.Telefono;
 import org.junit.jupiter.api.*;
@@ -22,9 +23,11 @@ public class PersonaDAOTest {
 
     @Test
     @Order(1)
-    @DisplayName("Prueba de Integración: Crear Persona con Teléfonos")
+    @DisplayName("Prueba de Integración: Crear Persona con Direcciones y Teléfonos")
     void testGuardar() {
-        Persona p = new Persona("Persona Pruebas JUnit", "Calle Test 123");
+        Persona p = new Persona("Persona Pruebas JUnit");
+        p.getDirecciones().add(new Direccion("Calle Test 123"));
+        p.getDirecciones().add(new Direccion("Av. Secundaria 456"));
         p.getTelefonos().add(new Telefono("111-222333"));
         p.getTelefonos().add(new Telefono("444-555666"));
 
@@ -48,7 +51,8 @@ public class PersonaDAOTest {
     @Order(3)
     @DisplayName("Prueba de Integración: Actualizar Persona")
     void testActualizar() {
-        Persona p = new Persona(idGenerado, "Persona Modificada", "Nueva Direccion 789");
+        Persona p = new Persona(idGenerado, "Persona Modificada");
+        p.getDirecciones().add(new Direccion("Nueva Direccion 789"));
         p.getTelefonos().add(new Telefono("999-000000"));
 
         boolean actualizado = personaDAO.actualizar(p);
